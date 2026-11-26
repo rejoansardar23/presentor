@@ -1,0 +1,39 @@
+# Standalone configuration for rejoansardar23/presentor.
+# Build the retained upstream Dockerfile from this checkout.
+services:
+  presentor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_DATA_DIRECTORY: /app_data
+      TEMP_DIRECTORY: /tmp/presenton
+      MIGRATE_DATABASE_ON_STARTUP: "${MIGRATE_DATABASE_ON_STARTUP:-true}"
+      DISABLE_ANONYMOUS_TRACKING: "${DISABLE_ANONYMOUS_TRACKING:-true}"
+      NEXT_TELEMETRY_DISABLED: "1"
+      START_OLLAMA: "${START_OLLAMA:-false}"
+      PRESENTON_HOST_HTTP_PORT: "${PRESENTON_HTTP_HOST_PORT:-5001}"
+      PRESENTON_PUBLIC_URL: "${PRESENTON_PUBLIC_URL:-http://localhost:5001}"
+    ports:
+      - "${PRESENTON_HTTP_HOST_PORT:-5001}:80"
+      # Optional Codex account connection uses this localhost OAuth callback.
+      - "127.0.0.1:1455:1455"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - presentor-data:/app_data
+    shm_size: "1gb"
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1/api/v1/auth/status"]
+      interval: 30s
+      timeout: 10s
+      start_period: 120s
+      retries: 5
+
+volumes:
+  presentor-data:
