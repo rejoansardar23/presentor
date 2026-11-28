@@ -1,3 +1,4 @@
+import asyncio
 import io
 import uuid
 from pathlib import Path
@@ -6,10 +7,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from PIL import Image
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from api.v1.auth.context import reset_current_owner_id, set_current_owner_id
 from api.v1.ppt.endpoints.images import IMAGES_ROUTER
 from models.sql.image_asset import ImageAsset
+from models.sql.user import User
 from services.database import get_async_session
 
 
@@ -260,3 +265,103 @@ def test_upload_image_rejects_unsupported_extension(tmp_path, fake_async_session
     assert fake_async_session.added == []
     assert fake_async_session.commit_count == 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_delete_missing_image_returns_not_found_without_writes(fake_async_session):
+    response = _build_client(fake_async_session).delete(f"/images/{uuid.uuid4()}")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Image not found"}
+    assert fake_async_session.deleted == []
+    assert fake_async_session.commit_count == 0
+
+
+def test_delete_image_removes_file_and_record(tmp_path, fake_async_session):
+    image_path = tmp_path / "slide.png"
+    image_path.write_bytes(_png_bytes())
+    image = ImageAsset(path=str(image_path), is_uploaded=True)
+    fake_async_session.get = AsyncMock(return_value=image)
+
+    response = _build_client(fake_async_session).delete(f"/images/{image.id}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert not image_path.exists()
+    assert fake_async_session.deleted == [image]
+    assert fake_async_session.commit_count == 1
+
+
+def test_delete_image_keeps_record_when_file_removal_fails(
+    tmp_path, fake_async_session, monkeypatch
+):
+    image_path = tmp_path / "slide.png"
+    image_path.write_bytes(_png_bytes())
+    image = ImageAsset(path=str(image_path), is_uploaded=True)
+    fake_async_session.get = AsyncMock(return_value=image)
+
+    def fail_remove(_path):
+        raise PermissionError("Image cannot be removed")
+
+    monkeypatch.setattr("api.v1.ppt.endpoints.images.os.remove", fail_remove)
+    response = _build_client(fake_async_session).delete(f"/images/{image.id}")
+
+    assert response.status_code == 500
+    assert image_path.read_bytes() == _png_bytes()
+    assert fake_async_session.deleted == []
+    assert fake_async_session.commit_count == 0
+
+
+def test_image_delete_respects_owner_scope_and_preserves_other_users_asset(tmp_path):
+    async def run():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'images.db'}")
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        owner_id, other_id = uuid.uuid4(), uuid.uuid4()
+        image_path = tmp_path / "private.png"
+        image_path.write_bytes(_png_bytes())
+        image = ImageAsset(owner_id=owner_id, path=str(image_path), is_uploaded=True)
+        requester = {"id": other_id}
+
+        async def scoped_session():
+            token = set_current_owner_id(requester["id"])
+            try:
+                async with session_maker() as session:
+                    yield session
+            finally:
+                reset_current_owner_id(token)
+
+        app = FastAPI()
+        app.include_router(IMAGES_ROUTER)
+        app.dependency_overrides[get_async_session] = scoped_session
+
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(User.__table__.create)
+                await connection.run_sync(ImageAsset.__table__.create)
+            async with session_maker() as session:
+                session.add_all([
+                    User(id=owner_id, username="image-owner", hashed_password="unused"),
+                    User(id=other_id, username="other-user", hashed_password="unused"),
+                    image,
+                ])
+                await session.commit()
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                denied = await client.delete(f"/images/{image.id}")
+                assert denied.status_code == 404
+                assert denied.json() == {"detail": "Image not found"}
+                assert image_path.read_bytes() == _png_bytes()
+                async with session_maker() as session:
+                    assert await session.get(ImageAsset, image.id) is not None
+
+                requester["id"] = owner_id
+                deleted = await client.delete(f"/images/{image.id}")
+                assert deleted.status_code == 204
+                assert not image_path.exists()
+                async with session_maker() as session:
+                    assert await session.get(ImageAsset, image.id) is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
