@@ -369,5 +369,7 @@ async def delete_uploaded_image_by_id(
         await sql_session.delete(image)
         await sql_session.commit()
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to delete image: {str(e)}")

@@ -100,6 +100,7 @@ advanced providers, authentication, storage and runtime overrides.
 | `PRESENTON_HTTP_HOST_PORT`, `PRESENTON_PUBLIC_URL` | Host port (default `5001`) and browser-reachable origin (default `http://localhost:5001`). |
 | `FAST_API_INTERNAL_URL` | Server-to-server FastAPI base URL; entrypoint supplies `http://127.0.0.1:8000`. |
 | `PUPPETEER_EXECUTABLE_PATH` | Docker supplies `/usr/bin/chromium`; native exports need an installed compatible browser path. |
+| `LITEPARSE_TESSDATA_PATH` | Optional local Tesseract language-data directory for native OCR. Point it to a writable directory containing `eng.traineddata` to avoid a remote language-data download. |
 | `MEM0_ENABLED` | Optional presentation memory, default enabled upstream; `false` avoids memory-provider/model requirements for native UI/API development. |
 
 Other text-provider groups are `DEEPSEEK_*`, `VERTEX_*`, `AZURE_OPENAI_*`,
@@ -165,6 +166,19 @@ the reproducible path for full exports. The default spaCy model is installed
 from the pinned `en_core_web_sm-3.8.0` wheel by Docker. Re-enable Mem0 only after
 its provider, spaCy and FastEmbed dependencies are prepared. Never commit newly
 downloaded browsers, model caches, package directories or build outputs.
+
+For offline native OCR, copy your installed English Tesseract data into a
+writable local cache and export its directory in the backend shell. On Debian
+or Ubuntu with `tesseract-ocr-eng` installed, for example:
+
+```sh
+mkdir -p "$APP_DATA_DIRECTORY/tessdata"
+cp /usr/share/tesseract-ocr/5/tessdata/eng.traineddata "$APP_DATA_DIRECTORY/tessdata/"
+export LITEPARSE_TESSDATA_PATH="$APP_DATA_DIRECTORY/tessdata"
+```
+
+Use the equivalent installed language-data path on other platforms. This is
+local runtime data; keep it out of Git.
 
 For the upstream desktop workflow, use `electron/`'s `npm run setup:env` then
 `npm run dev`; these upstream setup scripts use non-frozen installs, so review
